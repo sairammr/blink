@@ -5,8 +5,18 @@ import CalendarPicker from 'react-calendar';
 import 'react-calendar/dist/Calendar.css';
 import { invoke } from "@tauri-apps/api/core";
 
+const API = 'http://127.0.0.1:9783';
+// The backend rejects POSTs without this header (blocks cross-site requests from other web pages)
+const post = (path, body) => fetch(`${API}${path}`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-Blink-Client': '1' },
+  body: JSON.stringify(body ?? {}),
+});
+// YYYY-MM-DD in local time (toISOString() would give the UTC date)
+const localDateStr = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
-const SettingsModal = ({ isOpen, onClose, onStart, onStop, onSensitivityChange, isTracking, sensitivity }) => {
+
+const SettingsModal = ({ isOpen, onClose, onStart, onStop, onSensitivityChange, isTracking, isBusy, error, sensitivity }) => {
   const [tempSensitivity, setTempSensitivity] = useState(sensitivity);
 
   useEffect(() => {
@@ -136,27 +146,28 @@ const SettingsModal = ({ isOpen, onClose, onStart, onStop, onSensitivityChange, 
               style={{
                 ...styles.button,
                 ...styles.startButton,
-                ...(isTracking ? styles.disabledButton : {}),
+                ...(isTracking || isBusy ? styles.disabledButton : {}),
               }}
               onClick={onStart}
-              disabled={isTracking}
+              disabled={isTracking || isBusy}
             >
               <Power size={16} />
-              Start Tracking
+              {isBusy && !isTracking ? 'Starting...' : 'Start Tracking'}
             </button>
             <button
               style={{
                 ...styles.button,
                 ...styles.stopButton,
-                ...(!isTracking ? styles.disabledButton : {}),
+                ...(!isTracking || isBusy ? styles.disabledButton : {}),
               }}
               onClick={onStop}
-              disabled={!isTracking}
+              disabled={!isTracking || isBusy}
             >
               <Power size={16} />
               Stop Tracking
             </button>
           </div>
+          {error && <div style={{ color: '#EF4444', fontSize: '13px' }}>{error}</div>}
           <div style={styles.sliderContainer}>
             <label style={styles.sliderLabel}>Sensitivity: {tempSensitivity}</label>
             <input
@@ -188,49 +199,63 @@ const BlinkAnalyticsDashboard = () => {
   const [blinkRateData, setBlinkRateData] = useState([]);
   const [recentActivity, setRecentActivity] = useState([]);
   const [currentStats, setCurrentStats] = useState({
-    averageBlinks: 17.0,
-    last20Minutes: 21.5,
-    totalToday: 24580,
-    percentageAbove: 26.2
+    averageBlinks: 0,
+    last20Minutes: 0,
+    totalToday: 0,
+    percentageAbove: 0
   });
+  const [isBusy, setIsBusy] = useState(false);
+  const [actionError, setActionError] = useState('');
   const [tenMinAvg, setTenMinAvg] = useState({ average: 0, count: 0 });
   const [todayEntries, setTodayEntries] = useState({ average: 0, count: 0 });
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isTracking, setIsTracking] = useState(false);
   const [sensitivity, setSensitivity] = useState(34);
   const [trackingStatus, setTrackingStatus] = useState('Not Started');
-  const [lastMinuteAvg, setLastMinuteAvg] = useState({ average: 0, count: 0 });
   const [lastEntry, setLastEntry] = useState({ timestamp: null, blink_count: null });
+  const [backend, setBackend] = useState({ reachable: false, dbConnected: true, dbError: '', error: '', alert: '', alertId: 0 });
+  const [dismissedAlertId, setDismissedAlertId] = useState(0);
   // Calendar and metrics state
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [dateMetrics, setDateMetrics] = useState({ average_blinks: 0, max_blinks: 0, min_blinks: 0, count: 0, date: '' });
 
-  // On load (and refresh): check if backend is already running and sync UI state
+  // Keep UI state in sync with the real backend state (on load and every 2s),
+  // so the Start/Stop buttons and status dot never drift from reality.
   useEffect(() => {
+    let cancelled = false;
     const checkBackend = async () => {
       try {
-        const res = await fetch('http://127.0.0.1:9783/status');
+        const res = await fetch(`${API}/status`);
+        if (cancelled) return;
         if (res.ok) {
           const data = await res.json();
-          if (data.running) {
-            setIsTracking(true);
-            setTrackingStatus(data.status || 'Running');
-            if (data.threshold != null) setSensitivity(data.threshold);
-          } else {
-            setIsTracking(false);
-            setTrackingStatus(data.status || 'Stopped');
-          }
+          setIsTracking(!!data.running);
+          setTrackingStatus(data.status || (data.running ? 'Running' : 'Stopped'));
+          if (data.threshold != null) setSensitivity(data.threshold);
+          setBackend({
+            reachable: true,
+            dbConnected: data.db_connected !== false,
+            dbError: data.db_error || '',
+            error: data.error || '',
+            alert: data.last_alert || '',
+            alertId: data.alert_id || 0,
+          });
         }
       } catch {
+        if (cancelled) return;
         setIsTracking(false);
         setTrackingStatus('Not Started');
+        setBackend(b => ({ ...b, reachable: false }));
       }
     };
     checkBackend();
+    const id = setInterval(checkBackend, 2000);
+    return () => { cancelled = true; clearInterval(id); };
   }, []);
 
+  // Poll whenever the backend is up, so history stays visible even if the camera stops
   useEffect(() => {
-    if (!isTracking) return;
+    if (!backend.reachable) return;
 
     const fetchData = async () => {
       try {
@@ -238,32 +263,25 @@ const BlinkAnalyticsDashboard = () => {
           rateRes,
           activityRes,
           statsRes,
-          statusRes,
           tenMinRes,
           todayEntriesRes,
-          lastMinRes,
           lastEntryRes
         ] = await Promise.all([
-          fetch('http://127.0.0.1:9783/api/blink-rate'),
-          fetch('http://127.0.0.1:9783/api/recent-activity'),
-          fetch('http://127.0.0.1:9783/api/stats'),
-          fetch('http://127.0.0.1:9783/status'),
-          fetch('http://127.0.0.1:9783/api/10min-average'),
-          fetch('http://127.0.0.1:9783/api/today-entries'),
-          fetch('http://127.0.0.1:9783/api/last-minute-average'),
-          fetch('http://127.0.0.1:9783/api/last-entry')
+          fetch(`${API}/api/blink-rate`),
+          fetch(`${API}/api/recent-activity`),
+          fetch(`${API}/api/stats`),
+          fetch(`${API}/api/10min-average`),
+          fetch(`${API}/api/today-entries`),
+          fetch(`${API}/api/last-entry`)
         ]);
 
         setBlinkRateData(await rateRes.json());
         setRecentActivity(await activityRes.json());
         setCurrentStats(await statsRes.json());
 
-        const statusData = await statusRes.json();
-        setTrackingStatus(statusData.status);
 
         setTenMinAvg(await tenMinRes.json());
         setTodayEntries(await todayEntriesRes.json());
-        setLastMinuteAvg(await lastMinRes.json());
         setLastEntry(await lastEntryRes.json());
       } catch (error) {
         console.warn("Backend not ready yet");
@@ -271,21 +289,17 @@ const BlinkAnalyticsDashboard = () => {
     };
 
     fetchData();
-    const interval = setInterval(fetchData, 30000);
+    const interval = setInterval(fetchData, 3000);
     return () => clearInterval(interval);
 
-  }, [isTracking]);
+  }, [backend.reachable]);
 
   // Fetch metrics when selectedDate changes
   useEffect(() => {
     const fetchMetrics = async () => {
-      const dateStr = selectedDate.toISOString().slice(0, 10);
+      const dateStr = localDateStr(selectedDate);
       try {
-        const res = await fetch('http://127.0.0.1:9783/api/metrics-by-date', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ date: dateStr })
-        });
+        const res = await post('/api/metrics-by-date', { date: dateStr });
         if (res.ok) {
           setDateMetrics(await res.json());
         } else {
@@ -296,13 +310,14 @@ const BlinkAnalyticsDashboard = () => {
       }
     };
     if (selectedDate) fetchMetrics();
-  }, [selectedDate]);
+    // Refetch once the backend is up, and as today's data grows
+  }, [selectedDate, backend.reachable, todayEntries.count]);
 
-  const waitForBackend = async () => {
-    for (let i = 0; i < 10; i++) {
+  const waitForBackend = async (tries = 10) => {
+    for (let i = 0; i < tries; i++) {
       try {
-        const res = await fetch('http://127.0.0.1:9783/status');
-        if (res.ok) return;
+        const res = await fetch(`${API}/status`);
+        if (res.ok) return res.json();
       } catch {}
       await new Promise(r => setTimeout(r, 300));
     }
@@ -310,55 +325,75 @@ const BlinkAnalyticsDashboard = () => {
   };
 
   const handleStartTracking = async () => {
+    if (isBusy) return;
+    setIsBusy(true);
+    setActionError('');
+    setTrackingStatus('Starting...');
     try {
-      if (typeof invoke !== 'function') {
-        console.warn("Tauri 'invoke' is not available in this environment; ensure you're running inside Tauri.");
-        return;
+      try {
+        await invoke("start_python");
+      } catch (err) {
+        // Backend already running (e.g. UI lost sync) - just re-attach to it
+        if (!String(err).includes("already running")) throw err;
       }
-      await invoke("start_python");
-      await waitForBackend();
+      // Python needs a few seconds to load the camera + face model
+      const status = await waitForBackend(60);
+      if (!status.running) {
+        // Backend is up but tracking stopped (e.g. after a camera error): ask it to start again
+        const res = await post('/start');
+        if (!res.ok) throw new Error((await res.json()).error || 'Could not start the camera');
+      }
       setIsTracking(true);
       setTrackingStatus("Running");
     } catch (err) {
       console.error("Failed to start tracking:", err);
+      setActionError(`Could not start tracking: ${err?.message || err}`);
+      setIsTracking(false);
+      setTrackingStatus('Not Started');
+    } finally {
+      setIsBusy(false);
     }
   };
 
 
   const handleStopTracking = async () => {
+    if (isBusy) return;
+    setIsBusy(true);
+    setActionError('');
     try {
-      if (typeof invoke !== 'function') {
-        console.warn("Tauri 'invoke' is not available in this environment; ensure you're running inside Tauri.");
-        return;
-      }
       await invoke("stop_python");
+    } catch (err) {
+      // "No running process" just means it is already stopped
+      if (!String(err).includes("No running Python process")) {
+        console.error(err);
+        setActionError(`Could not stop tracking: ${err?.message || err}`);
+      }
+    } finally {
       setIsTracking(false);
       setTrackingStatus("Stopped");
-    } catch (err) {
-      console.error(err);
+      setIsBusy(false);
     }
   };
 
+  // The backend applies the threshold live and saves it, so no restart is needed
   const handleSensitivityChange = async (value) => {
+    setActionError('');
     try {
-      if (typeof invoke !== 'function') {
-         console.warn("Tauri 'invoke' is not available");
-         return;
-      }
-      
-      // Update config via Rust backend (which handles restart)
-      await invoke('update_sensitivity', { value: parseInt(value) });
-      
-      // Wait for backend to come back up
-      await waitForBackend();
-      
-      setSensitivity(parseInt(value));
-      setIsTracking(true);
-      setTrackingStatus("Running");
-    } catch (error) {
-      console.error('Error updating sensitivity:', error);
+      const res = await post('/config', { threshold: parseInt(value) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      setSensitivity(data.threshold);
+      if (data.saved === false) setActionError('Sensitivity applied, but not saved: database offline.');
+    } catch (err) {
+      setActionError(`Could not update sensitivity: ${err?.message || 'backend not running'}`);
     }
   };
+
+  const banner = !backend.reachable
+    ? (isBusy ? '' : 'Tracker is not running. Open Settings and press Start Tracking.')
+    : backend.error || (!backend.dbConnected ? `Database offline, blinks are kept and saved when it reconnects (${backend.dbError})` : '');
+  const showAlert = backend.alert && backend.alertId !== dismissedAlertId;
+  const maxActivity = Math.max(10, ...recentActivity.map(a => a.blinks));
 
   const styles = {
     container: {
@@ -658,8 +693,20 @@ const BlinkAnalyticsDashboard = () => {
         onStop={handleStopTracking}
         onSensitivityChange={handleSensitivityChange}
         isTracking={isTracking}
+        isBusy={isBusy}
+        error={actionError}
         sensitivity={sensitivity}
       />
+
+      {banner && (
+        <div role="status" style={{ background: '#FEF3C7', color: '#92400E', padding: '8px 24px', fontSize: 14 }}>{banner}</div>
+      )}
+      {showAlert && (
+        <div role="alert" style={{ background: '#FEE2E2', color: '#991B1B', padding: '12px 24px', fontSize: 14, display: 'flex', justifyContent: 'space-between', gap: 16, whiteSpace: 'pre-line' }}>
+          <span>{backend.alert}</span>
+          <button onClick={() => setDismissedAlertId(backend.alertId)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'inherit', fontWeight: 600 }}>Dismiss</button>
+        </div>
+      )}
 
       {/* Main Content */}
       <div style={styles.main}>
@@ -707,7 +754,7 @@ const BlinkAnalyticsDashboard = () => {
               {currentStats.last20Minutes.toFixed(1)} blinks/min
             </div>
             <p style={styles.statsSubtext}>
-              +{Math.abs(currentStats.percentageAbove).toFixed(1)}% above average
+              {Math.abs(currentStats.percentageAbove).toFixed(1)}% {currentStats.percentageAbove >= 0 ? 'above' : 'below'} average
             </p>
           </div>
           {/* Today's Average Tile */}
@@ -751,11 +798,11 @@ const BlinkAnalyticsDashboard = () => {
                     interval="preserveStart"
                   />
                   <YAxis 
-                    domain={[0, 28]}
+                    domain={[0, 'auto']}
+                    allowDecimals={false}
                     axisLine={false}
                     tickLine={false}
                     tick={{ fontSize: 11, fill: '#9CA3AF' }}
-                    ticks={[0, 7, 14, 21, 28]}
                   />
                   <Line 
                     type="monotone" 
@@ -801,7 +848,7 @@ const BlinkAnalyticsDashboard = () => {
                       <div 
                         style={{
                           ...styles.activityBarFill,
-                          width: `${Math.min((activity.blinks / 30) * 100, 100)}%`
+                          width: `${(activity.blinks / maxActivity) * 100}%`
                         }}
                       />
                     </div>

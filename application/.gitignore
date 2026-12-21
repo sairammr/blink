@@ -22,3 +22,11 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Python / build output
+__pycache__/
+*.pyc
+sessions/
+src-tauri/target/
+.env
+*.task

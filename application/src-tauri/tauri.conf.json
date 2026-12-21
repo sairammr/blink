@@ -12,13 +12,13 @@
   "app": {
     "windows": [
       {
-        "title": "cse-licet-blink",
+        "title": "Blink",
         "width": 800,
         "height": 600
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:9783; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {
@@ -32,10 +32,8 @@
       "icons/icon.ico"
     ],
     "resources": [
-      "bin/blink.exe",
       "../python-3.10.4-embed-amd64/**/*",
-      "../blink.py",
-      "../TestApp.exe"
+      "../blink.py"
     ]
   }
 }

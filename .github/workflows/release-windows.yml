@@ -1,0 +1,42 @@
+name: Windows release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true # embedded Python DLLs/PYDs are in LFS
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: application/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: application/src-tauri
+
+      - run: npm ci
+        working-directory: application
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: application
+          tagName: blink-v__VERSION__-build${{ github.run_number }}
+          releaseName: Blink v__VERSION__ (build ${{ github.run_number }})
+          releaseBody: Windows installer. Run the .exe, then open Settings and press Start Tracking.
+          releaseDraft: false
+          prerelease: true
+          args: --bundles nsis

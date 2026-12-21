@@ -39,4 +39,5 @@ jobs:
           releaseBody: Windows installer. Run the .exe, then open Settings and press Start Tracking.
           releaseDraft: false
           prerelease: true
+          tauriScript: npx tauri
           args: --bundles nsis

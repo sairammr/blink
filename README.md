@@ -12,7 +12,7 @@
 - **Analytics Dashboard:** Visualizes blink rate, trends, and recent activity with interactive charts.
 - **User Controls:** Start/stop tracking, adjust sensitivity, and save session data from an intuitive UI.
 - **Configurable Sensitivity:** Fine-tune blink detection threshold for individual needs.
-- **MongoDB Data Storage:** Blink data and sensitivity (threshold) are stored in MongoDB, keyed by a unique device ID (e.g. MAC-derived). Set `MONGODB_URI` (default `mongodb://localhost:27017`); while the DB is unreachable the threshold falls back to 34 and blinks are queued until it reconnects.
+- **MongoDB Data Storage:** Blink data and sensitivity (threshold) are stored in MongoDB, keyed by a unique device ID (e.g. MAC-derived). Uses the built-in Atlas cluster by default (override with `MONGODB_URI`); while the DB is unreachable the threshold falls back to 34 and blinks are queued until it reconnects.
 - **Cross-Platform:** Desktop app powered by Tauri, React, and Vite.
 
 ---
@@ -27,7 +27,7 @@
 ### 2. Backend (`/application/blink.py`)
 - **Tech:** Python, Flask, OpenCV, cvzone (FaceMeshModule), MongoDB (pymongo).
 - **Detection:** Captures webcam frames, detects blinks using FaceMesh, and logs data.
-- **Data Management:** Stores blink events and stats in MongoDB per device; sensitivity (threshold) is stored in MongoDB and applied on each restart (fallback 34 if network fails). Mongo URI from env `MONGODB_URI` (default `mongodb://localhost:27017`).
+- **Data Management:** Stores blink events and stats in MongoDB per device; sensitivity (threshold) is stored in MongoDB and applied on each restart (fallback 34 if network fails). Mongo URI from env `MONGODB_URI`, else the built-in Atlas default.
 - **API:** Exposes endpoints for all frontend operations (start, stop, status, analytics, config, device-id, etc.).
 
 ---
@@ -57,7 +57,7 @@ cd application
 python3 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-export MONGODB_URI="mongodb://localhost:27017"   # or your Atlas URI; never commit it
+# optional: export MONGODB_URI="mongodb://localhost:27017" to use a local DB instead of the default Atlas cluster
 python blink.py
 ```
 The API listens on `127.0.0.1:9783` (loopback only). On Windows the bundled embeddable Python
@@ -81,7 +81,7 @@ MONGODB_TEST_URI="mongodb://localhost:27017" python test_blink.py   # DB checks 
 ---
 
 ## Configuration
-- **MongoDB:** Set `MONGODB_URI` in the environment to override the default connection string (default: `mongodb://localhost:27017`). Used for blink data and sensitivity (threshold) per device.
+- **MongoDB:** Set `MONGODB_URI` in the environment to override the default connection string (default: the built-in Atlas cluster). Used for blink data and sensitivity (threshold) per device.
 - **Sensitivity (Threshold):** Stored per device in MongoDB and applied on each server restart. If the network or MongoDB is unreachable, threshold **34** is used.
 - **Session Data:** Saved as JSON in `~/.blink/sessions/` (override the folder with `BLINK_DATA_DIR`).
 - **Camera:** `BLINK_CAMERA_INDEX` selects the webcam (default `0`).

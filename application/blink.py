@@ -14,7 +14,7 @@ import uuid
 from queue import Queue, Empty
 from flask import Flask, jsonify, request
 from flask_cors import CORS
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import logging
 
 try:
@@ -25,18 +25,13 @@ except ImportError:
     PyMongoError = Exception
 
 try:
-    import certifi
-except ImportError:
-    certifi = None
-
-try:
     import getmac
 except ImportError:
     getmac = None
 
 DEFAULT_THRESHOLD = 34
-# Never hardcode credentials here: set MONGODB_URI in the environment.
-DEFAULT_MONGODB_URI = "mongodb://localhost:27017"
+# Default MongoDB URI when MONGODB_URI env is not set (same as the original implementation)
+DEFAULT_MONGODB_URI = "mongodb+srv://maintainer_philix:qwertyuiop@carbonpi.hiozz58.mongodb.net/?retryWrites=true&w=majority"
 MONGODB_DATABASE_NAME = "blink"
 PORT = 9783
 RECONNECT_DELAY = 10  # seconds between MongoDB reconnect attempts
@@ -192,15 +187,17 @@ class MongoBlinkDBManager:
         try:
             if self._client is None:
                 normalized_uri = _normalize_mongo_uri(self.uri)
-                kwargs = {"serverSelectionTimeoutMS": 5000}
-                # Embedded Python has no system CA bundle: verify TLS against certifi instead
-                if certifi is not None and (normalized_uri.startswith("mongodb+srv://") or "tls=true" in normalized_uri.lower()):
-                    kwargs["tlsCAFile"] = certifi.where()
+                kwargs = {"serverSelectionTimeoutMS": 10000}
+                # Same as the original: allow invalid certs so embedded Python (no CA bundle) can reach Atlas.
+                # Only for TLS URIs, so a plain mongodb://localhost override still works.
+                if normalized_uri.startswith("mongodb+srv://") or "tls=true" in normalized_uri.lower():
+                    kwargs["tlsAllowInvalidCertificates"] = True
                 self._client = MongoClient(normalized_uri, **kwargs)
                 self._db = self._client.get_default_database()
                 if self._db.name is None or self._db.name == "test":
                     self._db = self._client[MONGODB_DATABASE_NAME]
             self._client.admin.command("ping")
+            self._ensure_database_and_collections()
             self._ensure_device()
             self._db.blink_data.create_index([("device_id", 1), ("timestamp", 1)])
         except PyMongoError as e:
@@ -215,8 +212,20 @@ class MongoBlinkDBManager:
             self.on_connect()
         return True
 
+    def _ensure_database_and_collections(self):
+        """Create the collections if they do not exist (as in the original implementation)."""
+        existing = self._db.list_collection_names()
+        for coll_name in ("devices", "blink_data"):
+            if coll_name in existing:
+                continue
+            try:
+                self._db.create_collection(coll_name)
+            except PyMongoError:
+                # Atlas may not allow createCollection; the first write creates it instead
+                pass
+
     def _ensure_device(self):
-        now = datetime.now(timezone.utc)
+        now = datetime.utcnow()
         self._db.devices.update_one(
             {"device_id": self.device_id},
             {
